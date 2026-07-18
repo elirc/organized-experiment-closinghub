@@ -1,0 +1,207 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  AGENT
+  BROKER
+  BUYER
+  SELLER
+}
+
+enum ListingStatus {
+  DRAFT
+  ACTIVE
+  UNDER_CONTRACT
+  CLOSED
+}
+
+enum TransactionStatus {
+  INTAKE
+  OFFER_SUBMITTED
+  UNDER_CONTRACT
+  DUE_DILIGENCE
+  CLEAR_TO_CLOSE
+  CLOSED
+  CANCELLED
+}
+
+enum OfferStatus {
+  SUBMITTED
+  ACCEPTED
+  REJECTED
+  WITHDRAWN
+}
+
+enum ChecklistStatus {
+  PENDING
+  COMPLETED
+  WAIVED
+}
+
+enum MilestoneStatus {
+  PENDING
+  COMPLETED
+}
+
+enum MilestoneType {
+  ESCROW_OPENED
+  INSPECTION
+  APPRAISAL
+  LOAN_APPROVAL
+  CLEAR_TO_CLOSE
+  FUNDING
+}
+
+enum DocumentStatus {
+  DRAFT
+  SENT_FOR_SIGNATURE
+  SIGNED
+  ARCHIVED
+}
+
+enum DocumentVisibility {
+  INTERNAL_ONLY
+  TRANSACTION_PARTIES
+  ALL_PARTIES
+}
+
+model User {
+  id                   String            @id
+  name                 String
+  email                String            @unique
+  role                 UserRole
+  brokerageName        String?
+  listingsAsAgent      Listing[]         @relation("ListingAgent")
+  listingsAsBroker     Listing[]         @relation("ListingBroker")
+  buyerTransactions    Transaction[]     @relation("BuyerTransactions")
+  sellerTransactions   Transaction[]     @relation("SellerTransactions")
+  agentTransactions    Transaction[]     @relation("AgentTransactions")
+  brokerTransactions   Transaction[]     @relation("BrokerTransactions")
+  submittedOffers      Offer[]           @relation("OfferSubmitter")
+  uploadedDocuments    Document[]        @relation("DocumentUploader")
+  commissionSplits     CommissionSplit[]
+  auditEvents          AuditLog[]
+}
+
+model Listing {
+  id              String         @id
+  streetAddress   String
+  city            String
+  state           String
+  postalCode      String
+  listPrice       Int
+  status          ListingStatus
+  listingAgentId  String
+  brokerId        String
+  sellerName      String
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+  listingAgent    User           @relation("ListingAgent", fields: [listingAgentId], references: [id])
+  broker          User           @relation("ListingBroker", fields: [brokerId], references: [id])
+  transaction     Transaction?
+}
+
+model Transaction {
+  id                String             @id
+  listingId         String             @unique
+  buyerId           String
+  sellerId          String
+  agentId           String
+  brokerId          String
+  status            TransactionStatus
+  escrowCompany     String?
+  earnestMoneyDueAt DateTime?
+  closingDate       DateTime?
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+  listing           Listing            @relation(fields: [listingId], references: [id])
+  buyer             User               @relation("BuyerTransactions", fields: [buyerId], references: [id])
+  seller            User               @relation("SellerTransactions", fields: [sellerId], references: [id])
+  agent             User               @relation("AgentTransactions", fields: [agentId], references: [id])
+  broker            User               @relation("BrokerTransactions", fields: [brokerId], references: [id])
+  offers            Offer[]
+  checklistItems    ChecklistItem[]
+  milestones        Milestone[]
+  documents         Document[]
+  commissionSplits  CommissionSplit[]
+  auditLogs         AuditLog[]
+
+  // ⚠️ SENIOR NOTE: The unique listingId assumes a one-listing-to-one-transaction lifecycle; if relist or fall-through history matters later, this constraint becomes a product decision.
+}
+
+model Offer {
+  id             String      @id
+  transactionId  String
+  amount         Int
+  financingType  String
+  expirationDate DateTime
+  status         OfferStatus
+  submittedById  String
+  submittedAt    DateTime    @default(now())
+  transaction    Transaction @relation(fields: [transactionId], references: [id])
+  submittedBy    User        @relation("OfferSubmitter", fields: [submittedById], references: [id])
+}
+
+model ChecklistItem {
+  id             String          @id
+  transactionId  String
+  title          String
+  category       String
+  dueDate        DateTime?
+  status         ChecklistStatus
+  visibleToBuyer Boolean         @default(true)
+  visibleToSeller Boolean        @default(true)
+  transaction    Transaction     @relation(fields: [transactionId], references: [id])
+}
+
+model Milestone {
+  id             String          @id
+  transactionId  String
+  type           MilestoneType
+  dueDate        DateTime?
+  completedAt    DateTime?
+  status         MilestoneStatus
+  transaction    Transaction     @relation(fields: [transactionId], references: [id])
+}
+
+model Document {
+  id            String             @id
+  transactionId String
+  title         String
+  kind          String
+  status        DocumentStatus
+  visibility    DocumentVisibility
+  uploadedById  String
+  createdAt     DateTime           @default(now())
+  updatedAt     DateTime           @updatedAt
+  transaction   Transaction        @relation(fields: [transactionId], references: [id])
+  uploadedBy    User               @relation("DocumentUploader", fields: [uploadedById], references: [id])
+}
+
+model CommissionSplit {
+  id             String      @id
+  transactionId  String
+  recipientUserId String
+  percentage     Decimal     @db.Decimal(5, 2)
+  amountCents    Int
+  roleLabel      String
+  transaction    Transaction @relation(fields: [transactionId], references: [id])
+  recipientUser  User        @relation(fields: [recipientUserId], references: [id])
+}
+
+model AuditLog {
+  id            String      @id
+  transactionId String
+  actorId       String
+  action        String
+  metadata      Json
+  createdAt     DateTime    @default(now())
+  transaction   Transaction @relation(fields: [transactionId], references: [id])
+  actor         User        @relation(fields: [actorId], references: [id])
+}

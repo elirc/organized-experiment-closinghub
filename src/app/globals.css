@@ -1,0 +1,24 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: light;
+}
+
+body {
+  background:
+    radial-gradient(circle at top left, rgba(220, 192, 140, 0.55), transparent 28%),
+    radial-gradient(circle at top right, rgba(29, 77, 79, 0.12), transparent 30%),
+    linear-gradient(180deg, #f6f2ea 0%, #efe7db 100%);
+}
+
+a {
+  text-decoration: none;
+}
+
+input,
+select,
+button {
+  outline: none;
+}
