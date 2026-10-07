@@ -194,3 +194,52 @@ Reviewer focus:
 - `tests/api/listings-auth.test.ts`
   Verify the test really exercises the route boundary and not a stubbed helper.
 What a stronger reviewer would flag: The lack of full integration tests against a real Prisma test database before shipping beyond practice scope.
+
+## Retrospective - checking the journal's review questions against the code
+
+Each slice above ends with "Reviewer focus" questions. This section answers them from the code as it stands, so a learner can see which design intentions held up. Answers cite the lines read to verify them.
+
+### Slice 1 answers
+
+- *"Verify the enum set and relational links around `Transaction`, `Document`, and `CommissionSplit`."* Holds. The nine Prisma enums match the nine `as const` arrays in `src/domain/models.ts` value for value (compared by reading `prisma/schema.prisma:10-72` against `models.ts:8-48`). `Transaction.listingId` is `@unique` (`schema.prisma:112`), which makes listing-to-transaction one-to-one. No relation declares `onDelete`.
+- *"Verify `TransactionAggregate` really matches the product workflow shape."* Holds, with a cost: every aggregate load includes all eleven relations (`src/repositories/prisma/prisma-transaction-repository.ts:23-55`), including the full audit log, even for a one-field checklist update.
+- *"Verify the seeded transaction exercises documents, milestones, checklist items, and commission splits."* Holds: `prisma/seed.ts:49-150` creates one of each kind or more, including one INTERNAL_ONLY document (`:115`) and one checklist item hidden from the seller (`:68`), which is what makes persona differences visible in the demo.
+- *"Whether the domain-facing types are drifting from the Prisma schema."* Nothing enforces it; see `../architecture/domain-model.md`.
+
+### Slice 2 answers
+
+- *"Verify `getOptionalSession()` resolves from a known user set."* Holds - both the header and cookie paths go through `findDemoUser()` (`src/lib/auth/session.ts:21` and `:27`).
+- *"Verify the checks are relationship-aware, not just role-aware."* Holds for every policy except `canManageListing()` (`src/lib/permissions/policies.ts:28-30`), which is role-only by design (listing creation has no existing resource to relate to), and the BROKER branches, which grant access to *every* deal. Executed: the policy file was loaded directly with `node --experimental-strip-types --test` and a persona matrix asserted (see `../architecture/auth-and-permissions.md`).
+- *"Verify the 100% total check is enforced server-side."* Holds, with a 0.005-point tolerance and no decimal-precision check. Executed; see `concepts-demonstrated.md`.
+- *The flagged header risk.* Still open: `session.ts:18-23` has no environment check.
+
+### Slice 3 answers
+
+- *"Verify `findVisibleAggregateById()` and `listVisibleAggregates()` both apply `buildTransactionVisibilityWhere(user)`."* Holds (`prisma-transaction-repository.ts:76` and `:90`). But the question was too narrow: the *write* methods (`:138-193`) take ids only, and `updateChecklistStatus`/`updateMilestoneStatus` in the service do not compensate. That is the most serious gap in the codebase.
+- *"Verify `sanitizeAggregateForViewer()` strips internal docs, audit logs, and unrelated commission data."* Holds - executed against a seed-shaped aggregate. The dashboard has its own copy (`src/services/dashboard-service.ts:12-31`), which was executed side by side and is currently identical.
+- *"Verify the allowed transition map matches the intended business chronology."* Holds for `updateStatus()`. `submitOffer()` writes a status without the map (`src/services/transaction-service.ts:76`).
+- *"Whether audit log creation should be wrapped transactionally."* Confirmed as a real issue, and slightly worse than the question implies: two call sites write the audit row *before* the change (`transaction-service.ts:107` and `:122`).
+
+### Slice 4 answers
+
+- *"Verify the route validates before delegating and does not duplicate service logic."* Holds for all 11 authenticated routes (each is `requireAuthenticated` -> `parse` -> one service call). Side effect: validation runs before authorization, so unauthorized callers with malformed bodies get `400`, not `403`.
+- *"Verify every successful mutation invalidates both dashboard and detail query keys."* Holds - all seven mutations share `invalidate` (`src/hooks/use-transaction-actions.ts:18-23`). Unsuccessful mutations are not handled at all (no `onError` anywhere in `src/`).
+- *"Verify non-2xx responses surface meaningful errors."* Half holds: `fetchJson()` throws with the server's message (`src/lib/http/client.ts:17-25`), but the transaction detail component never displays mutation errors.
+
+### Slice 5 answers
+
+- *"Verify UI gating matches, but does not replace, backend enforcement."* Holds in direction (backend is authoritative), not in detail: `isOperator` is role-only (`src/components/transactions/transaction-detail-client.tsx:52`), the offer button ignores deal status (`:182`), and the document-status select offers every status (`:273-277`).
+- *"Verify the job stays side-effect free and only emits work items."* Holds (`src/jobs/signatureReminderJob.ts:10-20`). It is also never called.
+- *"Verify the test really exercises the route boundary and not a stubbed helper."* Holds - it imports the real `POST` (`tests/api/listings-auth.test.ts:4`). It also needs a generated Prisma client to run, because `createServices()` runs before the guard.
+
+## What the journal does not say
+
+- **Why `withRoute` does not authenticate.** The journal says auth is centralised; in practice *session resolution* is centralised and *enforcement* is repeated in every route (`requireAuthenticated` appears in 11 of 12 route files). That was the right call here because the impersonation route must be public, but it should be written down as a decision.
+- **Why there is no `$transaction` outside commission splits.** `replaceCommissionSplits()` is the only atomic multi-write (`prisma-transaction-repository.ts:196`). The journal's Stage 5 decision ("workflow rules are the highest-risk mutation rules") argues for wrapping status changes and their audit rows too.
+- **Next 15 route params.** Route handlers read `params` synchronously through `withRoute()`, while the page awaits them (`src/app/transactions/[id]/page.tsx:3-4`). The journal's Stage 2 stack decision pins `next ^15.0.3` (`package.json`) without mentioning this. Not run: needs deps.
+
+## Exercises (Goal + Check)
+
+1. **Junior - Goal:** pick one "Reviewer focus" bullet and verify it yourself without reading this retrospective first. **Check:** your answer cites at least one file:line and matches the corresponding answer above.
+2. **Mid - Goal:** write the missing decision-log entry "Where authentication is enforced". **Check:** it lists the two options (inside `withRoute`, or in each route) with one pro and one con each, and names `src/app/api/session/impersonate/route.ts` as the deciding constraint.
+3. **Senior - Goal:** write a Slice 6 plan that closes the retrospective's open items. **Check:** it is ordered by risk - child-id binding first, header gating second, write+audit atomicity third - and each item names the test that proves it.

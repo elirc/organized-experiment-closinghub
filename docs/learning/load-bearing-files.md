@@ -62,3 +62,63 @@
 - What it calls: `src/repositories/prisma/prisma-transaction-repository.ts`.
 - What would break or become insecure if this file were wrong: Reminder jobs could duplicate side effects or select the wrong set of pending documents.
 - What a junior engineer would likely miswrite here: Mix reminder selection and actual notification sending into a single opaque job.
+- Correction: "What calls it" above is aspirational. A grep for `collectSignatureReminders` across `src/` and `tests/` finds only the definition (`src/jobs/signatureReminderJob.ts:10`). Nothing calls it today.
+
+## src/lib/http/with-route.ts and src/lib/http/responses.ts (added)
+- What they do: `withRoute()` (`with-route.ts:13-24`) builds the request context and funnels every thrown value into `errorResponse()` (`responses.ts:14-49`), which is the only place HTTP status codes for failures are decided.
+- What calls them: all 12 route files under `src/app/api/` (13 exported handlers).
+- What they call: `src/lib/http/route-context.ts` -> `src/lib/auth/session.ts`; `NextResponse` and `ZodError`.
+- What would break or become insecure if wrong: if `errorResponse()` ever echoed `error.message` for unknown errors, Prisma messages (table names, constraint names) would reach clients. Today the generic branch returns a fixed message (`responses.ts:40-48`) - keep it that way, and add server-side logging there instead, because right now unknown errors are not logged anywhere.
+- What a junior engineer would likely miswrite here: put `requireAuthenticated()` inside `withRoute()` "to save a line" - which would break the one intentionally public route, `src/app/api/session/impersonate/route.ts`.
+
+## src/lib/http/errors.ts (added)
+- What it does: defines `AppError` and five subclasses, each carrying a `statusCode` and a `code` (`errors.ts:8-47`).
+- What calls it: guards, both services, both workflow files, `session.ts`.
+- What would break if wrong: the status code a client sees. A guard that threw a plain `Error` would turn a 403 into a 500.
+- A practical note discovered while building the scratch checks: the constructor uses TypeScript parameter properties (`public readonly statusCode: number` at `errors.ts:11-12`). Node's `--experimental-strip-types` refuses that syntax, so this file - and everything that imports it at runtime (guards, workflows, services) - cannot be loaded without a real TypeScript transform. `policies.ts` and `models.ts` can.
+
+## Line anchors for the original entries
+
+| File | The load-bearing lines |
+| --- | --- |
+| `src/lib/auth/session.ts` | 17-34 (`getOptionalSession`), especially the header branch at 18-23 |
+| `src/lib/permissions/policies.ts` | 10-24 (`canViewTransaction`), 60-75 (`canViewDocument`) |
+| `src/repositories/prisma/prisma-transaction-repository.ts` | 57-71 (scoping), 86-101 (scoped fetch), 195-229 (the only `$transaction`) |
+| `src/services/transaction-service.ts` | 30-48 (projection), 146-155 (`requireAggregate`) |
+| `src/services/document-service.ts` | 44-53 (find, view check, manage check, transition check - in that order) |
+| `src/lib/workflows/transactionWorkflow.ts` | 11-19 (the graph) |
+| `src/app/api/listings/route.ts` | 22-29 |
+| `src/hooks/use-transaction-actions.ts` | 18-23 (invalidation) |
+| `src/jobs/signatureReminderJob.ts` | 10-20 |
+
+## Where the load is not carried (verified gaps)
+
+These are places a reader might assume a load-bearing file protects them, but it does not. Each was confirmed by reading the cited lines.
+
+| Assumption | Reality | Evidence |
+| --- | --- | --- |
+| "The transaction repository scopes everything by user" | Reads are scoped; writes by child id are not | scoped: `prisma-transaction-repository.ts:74-101`; unscoped: `:149-168` |
+| "`transaction-service.ts` routes every status change through the workflow" | `submitOffer()` writes `OFFER_SUBMITTED` directly | `transaction-service.ts:76` |
+| "Audit rows describe changes that happened" | Checklist and milestone audits are written first | `transaction-service.ts:107-111`, `:122-126` |
+| "The tests protect query-level isolation" | They protect the fake's isolation | `tests/fixtures/fake-transaction-repository.ts:19-41` |
+| "The header path is test-only" | It is honoured everywhere | `session.ts:18-23` |
+
+## Dead code inventory
+
+Found by grepping each exported name across `src/` and `tests/`:
+
+| Export | Defined at | Callers |
+| --- | --- | --- |
+| `requireRole` | `src/lib/permissions/guards.ts:28` | none |
+| `requireCommissionViewer` | `src/lib/permissions/guards.ts:65` | none (so `canViewCommission`, `policies.ts:52`, is reachable only through it - also effectively unused) |
+| `requireSession` | `src/lib/auth/session.ts:36` | none |
+| `ValidationError` | `src/lib/http/errors.ts:37` | none |
+| `collectSignatureReminders` | `src/jobs/signatureReminderJob.ts:10` | none |
+
+None of these is harmful. They matter to a reviewer because unused guards look like protection. Someone scanning `guards.ts` could reasonably believe commission reads are guarded by `requireCommissionViewer`; they are not - commission visibility is enforced only by the filter at `transaction-service.ts:38`.
+
+## Exercises (Goal + Check)
+
+1. **Junior - Goal:** pick any route and list every load-bearing file it touches, in order. **Check:** for `PATCH .../status`: route -> `with-route.ts` -> `route-context.ts` -> `session.ts` -> `demoUsers.ts` -> `guards.ts` (`requireAuthenticated`) -> `transactionSchemas.ts` -> `service-factory.ts` -> `transaction-service.ts` -> `prisma-transaction-repository.ts` -> `mappers.ts` -> `guards.ts`/`policies.ts` -> `transactionWorkflow.ts` -> back out through `responses.ts`.
+2. **Mid - Goal:** decide which dead export to delete and which to wire up. **Check:** a one-line reason per row in the inventory above; at minimum `requireCommissionViewer` is either used by a commission read path or removed.
+3. **Senior - Goal:** rank the load-bearing files by blast radius if they regress. **Check:** your top three include `session.ts` (every request's principal), `prisma-transaction-repository.ts` scoping (every read), and `responses.ts` (every error's status and every potential information leak).
